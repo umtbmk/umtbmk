@@ -170,9 +170,24 @@ export function SiteFooter() {
 
             <div className="border-t border-white/15">
                 <div className="wide-container flex flex-col gap-3 py-5 text-xs text-white/70 sm:flex-row sm:items-center sm:justify-between">
-                    <p>
-                        {t('footer.rights', { year: new Date().getFullYear() })}
-                    </p>
+                    <div className="space-y-1">
+                        <p>
+                            {t('footer.rights', {
+                                year: new Date().getFullYear(),
+                            })}
+                        </p>
+                        <p>
+                            {t('footer.developedBy')}{' '}
+                            <a
+                                href="https://www.linkedin.com/in/badreddine-ouakili-08a82b290/"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="hover:text-white hover:underline"
+                            >
+                                <bdi dir="ltr">Badreddine Ouakili</bdi>
+                            </a>
+                        </p>
+                    </div>
                     <ul className="flex gap-5">
                         <li>
                             <Link

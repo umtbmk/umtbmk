@@ -60,6 +60,7 @@ const ar = {
         phone: 'الهاتف',
         email: 'البريد الإلكتروني',
         rights: '© :year الاتحاد المغربي للشغل. جميع الحقوق محفوظة.',
+        developedBy: 'طوّره:',
     },
     home: {
         latestNews: 'آخر الأخبار',

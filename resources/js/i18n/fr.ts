@@ -61,6 +61,7 @@ const fr: Dictionary = {
         phone: 'Téléphone',
         email: 'E-mail',
         rights: '© :year Union Marocaine du Travail. Tous droits réservés.',
+        developedBy: 'Développé par\u00a0:',
     },
     home: {
         latestNews: 'Dernières actualités',
