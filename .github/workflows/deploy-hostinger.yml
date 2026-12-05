@@ -77,19 +77,39 @@ jobs:
           HOSTINGER_HOST: ${{ secrets.HOSTINGER_HOST }}
           HOSTINGER_PORT: ${{ secrets.HOSTINGER_PORT }}
           HOSTINGER_USER: ${{ secrets.HOSTINGER_USER }}
+          HOSTINGER_PUBLIC_PATH: ${{ secrets.HOSTINGER_PUBLIC_PATH }}
           HOSTINGER_SSH_PRIVATE_KEY: ${{ secrets.HOSTINGER_SSH_PRIVATE_KEY }}
           HOSTINGER_KNOWN_HOSTS: ${{ secrets.HOSTINGER_KNOWN_HOSTS }}
+          USE_UMT_VALIDATION_DEFAULTS: ${{ github.repository == 'umtbmk/umtbmk' && github.event_name == 'workflow_dispatch' && inputs.mode == 'dry-run' && (vars.HOSTINGER_SITE_URL == '' || vars.HOSTINGER_SITE_URL == 'https://umtbmk.ma') }}
         run: |
           set -euo pipefail
           : "${HOSTINGER_SSH_PRIVATE_KEY:?Set HOSTINGER_SSH_PRIVATE_KEY in Actions secrets}"
           : "${HOSTINGER_KNOWN_HOSTS:?Set HOSTINGER_KNOWN_HOSTS in Actions secrets}"
-          if [[ ! "$HOSTINGER_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ||
-                ! "$HOSTINGER_USER" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_-]*$ ||
-                ! "$HOSTINGER_PORT" =~ ^[0-9]{1,5}$ ]] ||
-                (( 10#$HOSTINGER_PORT < 1 || 10#$HOSTINGER_PORT > 65535 )); then
-            echo '::error::Invalid Hostinger SSH connection settings.'
+          if [[ "$USE_UMT_VALIDATION_DEFAULTS" == true ]]; then
+            : "${HOSTINGER_HOST:=147.93.92.85}"
+            : "${HOSTINGER_PORT:=65002}"
+            : "${HOSTINGER_USER:=u856497156}"
+            : "${HOSTINGER_PUBLIC_PATH:=/home/u856497156/domains/umtbmk.ma/public_html}"
+          fi
+          if [[ ! "$HOSTINGER_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]; then
+            echo '::error::HOSTINGER_HOST must be a hostname or IP address without a scheme, port, or whitespace.'
             exit 1
           fi
+          if [[ ! "$HOSTINGER_USER" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_-]*$ ]]; then
+            echo '::error::HOSTINGER_USER must be an SSH username without whitespace.'
+            exit 1
+          fi
+          if [[ ! "$HOSTINGER_PORT" =~ ^[0-9]{1,5}$ ]] ||
+             (( 10#$HOSTINGER_PORT < 1 || 10#$HOSTINGER_PORT > 65535 )); then
+            echo '::error::HOSTINGER_PORT must be a number between 1 and 65535.'
+            exit 1
+          fi
+          if [[ ! "$HOSTINGER_PUBLIC_PATH" =~ ^(/[a-zA-Z0-9_.-]+)+$ ||
+                "$HOSTINGER_PUBLIC_PATH/" == */../* || "$HOSTINGER_PUBLIC_PATH/" == */./* ]]; then
+            echo '::error::HOSTINGER_PUBLIC_PATH must be an absolute path without dot segments or a trailing slash.'
+            exit 1
+          fi
+          printf 'HOSTINGER_PUBLIC_PATH=%s\n' "$HOSTINGER_PUBLIC_PATH" >> "$GITHUB_ENV"
           umask 077
           mkdir -p "$HOME/.ssh"
           printf '%s\n' "$HOSTINGER_SSH_PRIVATE_KEY" > "$HOME/.ssh/hostinger_key"
@@ -113,7 +133,6 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.mode == 'dry-run'
         id: preflight
         env:
-          HOSTINGER_PUBLIC_PATH: ${{ secrets.HOSTINGER_PUBLIC_PATH }}
           HOSTINGER_SITE_URL: ${{ vars.HOSTINGER_SITE_URL }}
         run: bash .github/scripts/deploy-hostinger.sh --hostinger-dry-run
 
