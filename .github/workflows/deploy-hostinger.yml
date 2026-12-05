@@ -59,6 +59,7 @@ jobs:
           set -euo pipefail
           composer install --no-dev --prefer-dist --no-interaction --optimize-autoloader
           composer check-platform-reqs --no-dev --lock
+          php -l database/deploy-migrations.php
           npm ci
           npm run build
           test -d resources/js/actions

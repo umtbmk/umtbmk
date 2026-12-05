@@ -29,7 +29,7 @@ For the rehearsal use an isolated repository, database, webroot, and SSH configu
 
 ## GitHub and SSH setup
 
-1. Under **GitHub → Repository settings → Environments**, create `production` and `hostinger-validation`. Restrict both to `main` and configure required reviewers where the repository plan supports them. Use independent review for production and prevent self-review where available. If the required protection is unavailable, leave live publishing disabled. `build-only` needs no credentials.
+1. Under **GitHub → Repository settings → Environments**, create `production` and `hostinger-validation`. Restrict both to `main`. Required reviewers are optional for code deployment. With reviewers disabled, restrict who can push or merge to `main` because a push can publish without a separate approval. `build-only` needs no credentials.
 2. Generate a dedicated SSH key locally. Add only its public half in **Hostinger → Websites → Manage → SSH Access → Add SSH key**. Obtain the host, port, username, and ED25519 host-key fingerprint from that screen.
 
    ```bash
@@ -62,7 +62,7 @@ For the rehearsal use an isolated repository, database, webroot, and SSH configu
 
 These are operator steps for an approved maintenance window. Rehearse them on the isolated copy first.
 
-1. In hPanel, take a timestamped files backup and a database backup. Download both to restricted off-host storage. Include the actual app, both build directories, root entry point and rewrite rules, storage, uploads, and environment file. For the database use the Hostinger backup interface or **Databases → phpMyAdmin → Export → Custom → SQL**, selecting the production database and all tables. Verify backup integrity and test importing into a disposable database. Keep credentials out of commands and logs. Take a fresh database backup before any separately scheduled schema changes. The workflow has no migration mode.
+1. In hPanel, take a timestamped files backup and a database backup. Download both to restricted off-host storage. Include the actual app, both build directories, root entry point and rewrite rules, storage, uploads, and environment file. For the database use the Hostinger backup interface or **Databases → phpMyAdmin → Export → Custom → SQL**, selecting the production database and all tables. Verify backup integrity and test importing into a disposable database. Keep credentials out of commands and logs. Take a fresh database backup before any separately scheduled schema changes.
 2. Wait for the last Hostinger Git deployment to finish. Go to **Websites → Manage → Advanced → Git**, open **Auto-deployment** beside the connected repository, and turn it off. Keep the repository connection and deployed directory in place. Do not use Disconnect, Redeploy, or delete the directory. Confirm that automatic deployment is off **before pushing any workflow commit**. Leave GitHub's enable variable unset. [Hostinger Git controls](https://www.hostinger.com/support/1583302-how-to-deploy-a-git-repository-in-hostinger/)
 3. Pause requests and any jobs that write to storage for the one-time conversion. In the existing Hostinger SSH shell, prepare a baseline without modifying the original app:
 
@@ -163,7 +163,26 @@ Under a server-side lock, the detached worker verifies the cutover, available di
 
 After baseline health succeeds, the worker journals the old and candidate paths, then atomically replaces the app pointer. It checks the effective homepage, `/ar`, `/fr`, `/login`, both manifests, JS and CSS references and bytes, and protected application paths. A failed check restores the previous pointer and checks the old site. The detached worker keeps going during an SSH interruption. After a hard kill, cron restores a pending switch when the lock clears. Job status and private logs stay under `$state/incoming`. GitHub reports stages and the final result without streaming Composer or application logs.
 
-The one-time conversion needs a maintenance window. Routine publishing has no planned outage, but a failed candidate may be visible until health checks or cron roll it back. Caches, a stopped host or cron service, provider process limits, and a filesystem failure can delay or prevent recovery. Verify OPcache and CDN behavior on staging and keep an independent restore path. A deployment does not update database schema, deploy root static files outside `build`, or restart long-lived queue or SSR workers. Plan incompatible schema changes and worker restarts separately.
+The one-time conversion needs a maintenance window. Routine publishing has no planned outage, but a failed candidate may be visible until health checks or cron roll it back. Caches, a stopped host or cron service, provider process limits, and a filesystem failure can delay or prevent recovery. Verify OPcache and CDN behavior on staging and keep an independent restore path. Publishing leaves root static files outside `build` and long-lived queue or SSR workers under operator control.
+
+## Automatic database migrations
+
+The live worker compares the candidate's migration files with Laravel's production migration history after staging and before switching the app pointer. With no pending migrations it continues without creating a SQL dump. If any pending migration is missing from `database/deploy-migrations.sha256`, or its bytes differ from its recorded hash, the worker blocks the release before running any migration. Existing pending migrations need the same review as new ones.
+
+For a backward-compatible change, such as a new table or a nullable column, review the **entire** migration, verifying that the previously deployed code can still read and write the resulting schema. Then add its checksum in the same commit. From the project root:
+
+```bash
+migration=2026_12_05_120000_add_example_to_articles_table.php
+shasum -a 256 "database/migrations/$migration" |
+  awk -v file="$migration" '{print $1 "  " file}' >> database/deploy-migrations.sha256
+git diff -- database/deploy-migrations.sha256
+```
+
+The checksum records the reviewed version. It does not analyze PHP or prove compatibility. Leave migrations that rename or drop schema, rewrite data, move files, or require downtime out of this list. Plan them separately. If a reviewed pending migration changes, replace its approval after re-review instead of adding a duplicate. Avoid modifying a migration that has already run.
+
+On an approved push to `main`, the worker uses a local MySQL or MariaDB dump client to create a private, compressed InnoDB snapshot and checksum in the release backup directory. It verifies the archive before running the approved pending files, checks the previous release, then proceeds with publishing. If the dump client, privileges, transactional tables, or verified backup are unavailable, it stops before migration. Do not run concurrent schema changes during a deployment. A file-only rollback leaves additive schema in place. Restoring the SQL snapshot is a separate recovery decision because writes made after the backup could be lost. Download and test backups outside the server periodically.
+
+For a `migration-blocked` result, inspect the private job's `migrations.log`. A failed DDL operation may leave some schema changes applied even though the live release did not switch. Check migration history and schema before retrying, and keep private logs and backup files out of GitHub and chat.
 
 ## Recovery commands
 

@@ -1,0 +1,2 @@
+# Only reviewed, backward-compatible migrations qualify for automatic deployment.
+# Format: lowercase SHA-256, two spaces, migration filename.

@@ -408,6 +408,15 @@ remote_worker() {
     printf '%s\n' "$previous" > "$job/previous-release"
     printf '%s\n' "$backup" > "$job/snapshot"
     health_check "$previous" || fail 'The current release failed its baseline health check.'
+    write_status database-check
+    if ! (cd "$candidate" && php database/deploy-migrations.php "$backup" "$job") > "$job/migrations.log" 2>&1; then
+        write_status migration-blocked
+        trap - EXIT
+        exit 1
+    fi
+    if [[ -f "$backup/database.sql.gz" ]]; then
+        health_check "$previous" || fail 'The previous release failed its health check after migration.'
+    fi
     require_cutover
     require_watchdog
     [[ "$(readlink "$app")" == "$previous" ]] || fail 'The previous release changed during preparation.'
@@ -551,7 +560,7 @@ live_deploy() {
         if result=$(ssh hostinger-deploy bash -s -- --remote status "$public" "$id" < "$source_script" 2>/dev/null); then
             if [[ "$result" != "$last" ]]; then
                 case "$result" in
-                    queued|staging|backing-up|checking|success|rolled-back|recovered|failed|busy)
+                    queued|staging|backing-up|database-check|migration-blocked|checking|success|rolled-back|recovered|failed|busy)
                         printf 'Hostinger status: %s\n' "$result" ;;
                     *) fail 'Unrecognized deployment status.' ;;
                 esac
@@ -563,6 +572,7 @@ live_deploy() {
                     return 0 ;;
                 rolled-back) fail 'Candidate checks failed. The previous release was restored and passed its health checks.' ;;
                 recovered) fail 'Recovery restored the previous pointer after interruption. Verify the public site before retrying.' ;;
+                migration-blocked) fail 'Database checks or an approved migration failed. The active release was not switched. See the private migrations.log.' ;;
                 failed) fail 'Deployment failed. Check the private job logs and recovery journal before retrying.' ;;
                 busy) fail 'Another Hostinger deployment or recovery holds the lock.' ;;
             esac
