@@ -320,6 +320,24 @@ health_check() {
     done
 }
 
+prepare_public_build() {
+    local previous_build=$1 candidate_build=$2 inventory=$3 asset relative
+    find "$candidate_build" -type d -exec chmod 755 {} +
+    find "$candidate_build" -type f -exec chmod 644 {} +
+
+    # Read from a regular file because shared-hosting shells may lack /dev/fd.
+    find "$previous_build/assets" -type f -print0 > "$inventory"
+    while IFS= read -r -d '' asset; do
+        relative=${asset#"$previous_build/assets/"}
+        if [[ -f "$candidate_build/assets/$relative" ]]; then
+            cmp -s "$asset" "$candidate_build/assets/$relative" ||
+                fail 'Conflicting content at a hashed asset path.'
+        fi
+    done < "$inventory"
+    rsync -a --no-perms --omit-dir-times --ignore-existing \
+        "$previous_build/assets/" "$candidate_build/assets/"
+}
+
 write_status() {
     printf '%s\n' "$1" > "$job/status.next"
     mv -Tf "$job/status.next" "$job/status"
@@ -360,14 +378,7 @@ remote_worker() {
     cp "$shared/deny.htaccess" "$candidate/.htaccess"
 
     # Keep old hashed chunks available to clients holding earlier HTML.
-    while IFS= read -r -d '' asset; do
-        relative=${asset#"$previous/public/build/assets/"}
-        if [[ -f "$candidate/public/build/assets/$relative" ]]; then
-            cmp -s "$asset" "$candidate/public/build/assets/$relative" ||
-                fail 'Conflicting content at a hashed asset path.'
-        fi
-    done < <(find "$previous/public/build/assets" -type f -print0)
-    rsync -a --ignore-existing "$previous/public/build/assets/" "$candidate/public/build/assets/"
+    prepare_public_build "$previous/public/build" "$candidate/public/build" "$job/previous-assets.list"
 
     (
         cd "$candidate"
@@ -690,6 +701,12 @@ self_test() (
     done
     ln -s "$old" "$app"
     ln -s laravel_app/public/build "$public/build"
+    printf 'old chunk\n' > "$old/public/build/assets/previous.js"
+    chmod 600 "$candidate/public/build/assets/app.js"
+    prepare_public_build "$old/public/build" "$candidate/public/build" "$job/previous-assets.list"
+    cmp "$old/public/build/assets/previous.js" "$candidate/public/build/assets/previous.js"
+    test -n "$(find "$candidate/public/build/assets/app.js" -perm 644 -print)"
+    echo 'PASS staged Vite assets: public permissions set and old chunks retained.'
     test_http_health "$old"
 
     # BSD mv does not provide GNU mv -T. Python rename exercises the same kernel replacement locally.
