@@ -1,0 +1,145 @@
+name: Deploy to Hostinger
+
+"on":
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Preview Hostinger or publish after the production cutover
+        type: choice
+        options: [dry-run, live]
+        default: dry-run
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hostinger-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: ${{ ((github.event_name == 'push' && vars.HOSTINGER_DEPLOY_ENABLED == 'true') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'live')) && 'production' || (github.event_name == 'workflow_dispatch' && 'hostinger-validation' || 'build-only') }}
+    steps:
+      - name: Reject live requests before cutover
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'live' && vars.HOSTINGER_DEPLOY_ENABLED != 'true'
+        run: |
+          echo '::error::Live publishing requires the repository enable variable and server cutover marker.'
+          exit 1
+
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: intl, gd, pdo_mysql, exif, zip
+          coverage: none
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Build and verify production assets
+        id: build
+        env:
+          APP_ENV: production
+          APP_URL: ${{ vars.HOSTINGER_SITE_URL || 'https://umtbmk.ma' }}
+          DB_CONNECTION: sqlite
+          DB_DATABASE: ':memory:'
+          CACHE_STORE: array
+          SESSION_DRIVER: array
+        run: |
+          set -euo pipefail
+          composer install --no-dev --prefer-dist --no-interaction --optimize-autoloader
+          composer check-platform-reqs --no-dev --lock
+          npm ci
+          npm run build
+          test -d resources/js/actions
+          test -d resources/js/routes
+          if grep -Erl 'https?://(localhost|127\.0\.0\.1|\[::1\])([:/"]|$)' resources/js/{actions,routes}; then
+            echo '::error::Wayfinder generated a local URL.'
+            exit 1
+          fi
+          bash .github/scripts/deploy-hostinger.sh --verify-build
+          bash .github/scripts/deploy-hostinger.sh --self-test
+          echo 'result=Build and local rollback simulations passed.' >> "$GITHUB_OUTPUT"
+
+      - name: Configure verified SSH
+        if: github.event_name == 'workflow_dispatch' || vars.HOSTINGER_DEPLOY_ENABLED == 'true'
+        env:
+          HOSTINGER_HOST: ${{ secrets.HOSTINGER_HOST }}
+          HOSTINGER_PORT: ${{ secrets.HOSTINGER_PORT }}
+          HOSTINGER_USER: ${{ secrets.HOSTINGER_USER }}
+          HOSTINGER_SSH_PRIVATE_KEY: ${{ secrets.HOSTINGER_SSH_PRIVATE_KEY }}
+          HOSTINGER_KNOWN_HOSTS: ${{ secrets.HOSTINGER_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          : "${HOSTINGER_SSH_PRIVATE_KEY:?Set HOSTINGER_SSH_PRIVATE_KEY in Actions secrets}"
+          : "${HOSTINGER_KNOWN_HOSTS:?Set HOSTINGER_KNOWN_HOSTS in Actions secrets}"
+          if [[ ! "$HOSTINGER_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ||
+                ! "$HOSTINGER_USER" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_-]*$ ||
+                ! "$HOSTINGER_PORT" =~ ^[0-9]{1,5}$ ]] ||
+                (( 10#$HOSTINGER_PORT < 1 || 10#$HOSTINGER_PORT > 65535 )); then
+            echo '::error::Invalid Hostinger SSH connection settings.'
+            exit 1
+          fi
+          umask 077
+          mkdir -p "$HOME/.ssh"
+          printf '%s\n' "$HOSTINGER_SSH_PRIVATE_KEY" > "$HOME/.ssh/hostinger_key"
+          printf '%s\n' "$HOSTINGER_KNOWN_HOSTS" > "$HOME/.ssh/hostinger_known_hosts"
+          cat > "$HOME/.ssh/config" <<EOF
+          Host hostinger-deploy
+            HostName $HOSTINGER_HOST
+            User $HOSTINGER_USER
+            Port $HOSTINGER_PORT
+            IdentityFile ~/.ssh/hostinger_key
+            UserKnownHostsFile ~/.ssh/hostinger_known_hosts
+            StrictHostKeyChecking yes
+            IdentitiesOnly yes
+            BatchMode yes
+            ConnectTimeout 15
+            ServerAliveInterval 15
+            ServerAliveCountMax 2
+          EOF
+
+      - name: Validate Hostinger without writing site files
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'dry-run'
+        id: preflight
+        env:
+          HOSTINGER_PUBLIC_PATH: ${{ secrets.HOSTINGER_PUBLIC_PATH }}
+          HOSTINGER_SITE_URL: ${{ vars.HOSTINGER_SITE_URL }}
+        run: bash .github/scripts/deploy-hostinger.sh --hostinger-dry-run
+
+      - name: Publish the approved release
+        if: vars.HOSTINGER_DEPLOY_ENABLED == 'true' && (github.event_name == 'push' || inputs.mode == 'live')
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HOSTINGER_DEPLOY_ENABLED: ${{ vars.HOSTINGER_DEPLOY_ENABLED }}
+          HOSTINGER_PUBLIC_PATH: ${{ secrets.HOSTINGER_PUBLIC_PATH }}
+          HOSTINGER_SITE_URL: ${{ vars.HOSTINGER_SITE_URL }}
+        run: bash .github/scripts/deploy-hostinger.sh --live
+
+      - name: Summarize deployment
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+          DEPLOY_RESULT: ${{ steps.publish.outputs.result || steps.preflight.outputs.result || steps.build.outputs.result }}
+        run: |
+          {
+            echo '### Hostinger release validation'
+            printf -- '- Commit: `%s`\n' "$GITHUB_SHA"
+            printf -- '- Job: **%s**\n' "$JOB_STATUS"
+            if [[ "$JOB_STATUS" == success ]]; then
+              printf -- '- Result: %s\n' "$DEPLOY_RESULT"
+            else
+              echo '- See the first failed step for details.'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
