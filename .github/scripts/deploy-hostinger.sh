@@ -136,7 +136,7 @@ REMOTE
     status=$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' "$site_url/fr")
     [[ "$status" == 200 ]] || { echo 'Public control page did not return HTTP 200.' >&2; return 1; }
     app_dir=${app_path#"$public_path/"}
-    for probe in .env .git/HEAD composer.json vendor/composer/installed.json storage/; do
+    for probe in .env .git/HEAD composer.json vendor/composer/installed.json storage; do
         status=$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' "$site_url/$app_dir/$probe")
         case "$status" in
             403|404) ;;
@@ -312,7 +312,7 @@ health_check() {
             --output "$check_dir/asset" "$site_url/build/$file?release=$health_token" || fail 'Public asset request failed.'
         cmp -s "$check_dir/asset" "$release/public/build/$file" || fail 'Public asset differs from the release.'
     done
-    for path in .env composer.json vendor/composer/installed.json storage/; do
+    for path in .env composer.json vendor/composer/installed.json storage; do
         status=$(curl --silent --show-error --connect-timeout 8 --max-time 15 \
             --output /dev/null --write-out '%{http_code}' "$site_url/laravel_app/$path?release=$health_token") ||
             fail 'Sensitive-path probe failed.'
@@ -654,6 +654,7 @@ test_http_health() (
                 cp "$public$path" "$output"
                 if [[ "$scenario" == bad-asset ]]; then printf 'wrong asset\n' > "$output"; fi
                 ;;
+            /laravel_app/storage/) status=301 ;;
             /laravel_app/*)
                 if [[ "$scenario" != exposed ]]; then status=403; fi
                 ;;
